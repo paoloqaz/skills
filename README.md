@@ -10,7 +10,6 @@ Agent skills, shipped as the plugin `pq` for Claude Code and Codex, and as plain
 |---|---|
 | [ask-top-repos](skills/ask-top-repos/SKILL.md) | Finds how top open-source projects handle a convention, with evidence. |
 | [curate-repo-docs](skills/curate-repo-docs/SKILL.md) | Decides whether a fact belongs in your repository's docs, where, and how to word it. |
-| [scaffold-skills-repo](skills/scaffold-skills-repo/SKILL.md) | Turns an empty repository into a skills collection like this one. |
 
 ## Install
 

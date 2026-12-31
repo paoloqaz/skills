@@ -21,7 +21,3 @@ CI runs the gate on Windows too, so keep every file working there:
 - Write regular files, never symlinks: Git for Windows checks a symlink out as a file holding its target path.
 - Start a Python check script with the `#!/usr/bin/env -S uv run --script` shebang; mise reads it on Windows, where `python3` is often missing or a Microsoft Store placeholder.
 - Write task and hook commands as one program and its arguments; on Windows they run through `cmd.exe`.
-
-## Scaffold source
-
-[scaffold-skills-repo](skills/scaffold-skills-repo/SKILL.md) builds new repositories by copying this one from `main` and editing the copy per [its choices table](skills/scaffold-skills-repo/references/choices.md). When a change adds, removes, or renames a repository file, or edits text the table quotes, update the table in the same change, so every quoted text still matches its file exactly once.
