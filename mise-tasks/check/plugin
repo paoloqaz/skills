@@ -3,28 +3,28 @@
 # requires-python = ">=3.12"
 # ///
 #MISE description="Validate the Claude marketplace and plugin manifests"
-"""Run `claude plugin validate` and fail on any error or warning but one.
+"""Run `claude plugin validate --json` and fail on any error or warning but one.
 
 The manifests carry no version on purpose, so installers track the latest
 commit; the validator warns about that, and --strict would turn the warning
-into a failure. Every other warning still fails. The output's plugin directory
-checks, such as a missing icon, are skipped: the validator says they do not
-change the result, and they matter only for a plugin submitted to
-Anthropic's plugin directory.
+into a failure. Every other error or warning in `manifest` or `contents` still
+fails. Informational and plugin-directory sections (`provides`, `hosts`,
+`advice`, `directory`) are ignored: they do not change the validation result,
+and directory checks matter only for Anthropic's plugin directory.
 
 Locally, the check skips when `claude` is not on PATH so contributors do not
 have to install Claude Code; in CI (`CI` or `MISE_ENV=ci`), a missing `claude`
 fails the check.
 """
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 
 TARGETS = (".", ".claude-plugin/plugin.json")
-ALLOWED_WARNING = "version: No version specified"
-DIRECTORY_CHECKS_HEADING = "Plugin directory checks for"
+ALLOWED_WARNING_MESSAGE = "No version specified"
 MISSING_SHIM_ERROR = "No version is set for shim:"
 
 
@@ -42,6 +42,43 @@ def handle_missing_claude() -> int:
     return 0
 
 
+def is_allowed_warning(warning: object) -> bool:
+    if isinstance(warning, dict):
+        path = str(warning.get("path") or "").strip()
+        message = str(warning.get("message") or "")
+        return (path == "version" or path.endswith(" version")) and ALLOWED_WARNING_MESSAGE in message
+    return f"version: {ALLOWED_WARNING_MESSAGE}" in str(warning)
+
+
+def format_issue(file_name: str, kind: str, issue: object) -> str:
+    if isinstance(issue, dict):
+        path = issue.get("path") or ""
+        message = issue.get("message") or str(issue)
+        prefix = f"{path}: " if path else ""
+        return f"{file_name} [{kind}] {prefix}{message}"
+    return f"{file_name} [{kind}] {issue}"
+
+
+def collect_issues(report: dict) -> list[str]:
+    sections: list[dict] = []
+    manifest = report.get("manifest")
+    if isinstance(manifest, dict):
+        sections.append(manifest)
+    for item in report.get("contents") or []:
+        if isinstance(item, dict):
+            sections.append(item)
+
+    issues: list[str] = []
+    for section in sections:
+        file_name = str(section.get("file") or report.get("target") or "<unknown>")
+        for error in section.get("errors") or []:
+            issues.append(format_issue(file_name, "error", error))
+        for warning in section.get("warnings") or []:
+            if not is_allowed_warning(warning):
+                issues.append(format_issue(file_name, "warning", warning))
+    return issues
+
+
 def main() -> int:
     claude = shutil.which("claude")
     if claude is None:
@@ -51,7 +88,7 @@ def main() -> int:
     for target in TARGETS:
         try:
             result = subprocess.run(
-                [claude, "plugin", "validate", target],
+                [claude, "plugin", "validate", "--json", target],
                 capture_output=True,
                 encoding="utf-8",
                 errors="replace",
@@ -60,16 +97,23 @@ def main() -> int:
             return handle_missing_claude()
         if not is_ci() and result.returncode != 0 and MISSING_SHIM_ERROR in result.stderr:
             return handle_missing_claude()
-        output = result.stdout + result.stderr
-        result_section = result.stdout.split(DIRECTORY_CHECKS_HEADING)[0] + result.stderr
-        findings = [
-            line.strip().lstrip("❯").strip()
-            for line in result_section.splitlines()
-            if line.strip().startswith("❯")
-        ]
-        unexpected = [finding for finding in findings if ALLOWED_WARNING not in finding]
-        if result.returncode != 0 or unexpected:
-            print(output, file=sys.stderr)
+
+        try:
+            report = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            print(result.stdout + result.stderr, file=sys.stderr)
+            failed = True
+            continue
+
+        if not isinstance(report, dict) or result.returncode != 0 or not report.get("success"):
+            print(result.stdout + result.stderr, file=sys.stderr)
+            failed = True
+            continue
+
+        issues = collect_issues(report)
+        if issues:
+            for issue in issues:
+                print(issue, file=sys.stderr)
             failed = True
         else:
             print(f"{target}: valid")
