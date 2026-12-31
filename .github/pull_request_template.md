@@ -22,11 +22,12 @@
 
 ## Agent
 
-<!-- One block per distinct role, harness, and model among the agents that worked on this pull request, such as a coordinator and its workers, with an empty line between blocks. Fill each block from that agent's own record of what ran: its context, or for a worker its session log. -->
+<!-- One block per distinct role, harness, and model among the agents that worked on this pull request, such as a coordinator and its workers, with an empty line between blocks. Fill each block from that agent's own record of what ran: its context, or for a worker its session log. Never leave Role, Harness, or Model empty or fill them with a placeholder such as unknown or unavailable: when it is genuinely impossible to determine which model or harness ran, ask the user before opening the pull request. Effort is optional; include it when known and omit the line otherwise. -->
 
 **Role:** <!-- What the agent did, e.g. Coordinator -->
 **Harness:** <!-- Name and version, e.g. Claude Code 2.1.296 -->
 **Model:** <!-- Exact model ID, e.g. claude-opus-5-5 -->
+**Effort:** <!-- Optional reasoning effort, e.g. high; omit this line if not present -->
 
 **Role:** <!-- e.g. Implementation -->
 **Harness:** <!-- e.g. Codex CLI 0.162.1 -->
