@@ -27,4 +27,4 @@ The plugin carries no version, so a merge reaches users the next time they updat
 
 ## Security
 
-Report a vulnerability privately through [GitHub's private reporting](https://github.com/paoloq/skills/security/advisories/new), never in an issue or pull request.
+Report a vulnerability privately through [GitHub's private reporting](https://github.com/paoloqaz/skills/security/advisories/new), never in an issue or pull request.

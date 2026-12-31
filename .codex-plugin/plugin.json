@@ -3,10 +3,10 @@
   "description": "Paolo Arduin's agent skills.",
   "author": {
     "name": "Paolo Arduin",
-    "url": "https://github.com/paoloq"
+    "url": "https://github.com/paoloqaz"
   },
-  "homepage": "https://github.com/paoloq/skills",
-  "repository": "https://github.com/paoloq/skills",
+  "homepage": "https://github.com/paoloqaz/skills",
+  "repository": "https://github.com/paoloqaz/skills",
   "license": "MIT",
   "keywords": [
     "skills"
@@ -22,6 +22,6 @@
       "Read",
       "Write"
     ],
-    "websiteURL": "https://github.com/paoloq/skills"
+    "websiteURL": "https://github.com/paoloqaz/skills"
   }
 }

@@ -1,6 +1,6 @@
 # ⚡ Skills
 
-[![CI](https://github.com/paoloq/skills/actions/workflows/ci.yml/badge.svg)](https://github.com/paoloq/skills/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/paoloq/skills)](LICENSE)
+[![CI](https://github.com/paoloqaz/skills/actions/workflows/ci.yml/badge.svg)](https://github.com/paoloqaz/skills/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/paoloqaz/skills)](LICENSE)
 
 Agent skills, shipped as the plugin `pq` for Claude Code and Codex, and as plain skills for every agent [`npx skills`](https://github.com/vercel-labs/skills) supports.
 
@@ -20,21 +20,21 @@ Agent skills, shipped as the plugin `pq` for Claude Code and Codex, and as plain
 Claude Code:
 
 ```text
-/plugin marketplace add paoloq/skills
+/plugin marketplace add paoloqaz/skills
 /plugin install pq@pq
 ```
 
 Codex:
 
 ```sh
-codex plugin marketplace add paoloq/skills
+codex plugin marketplace add paoloqaz/skills
 codex plugin add pq@pq
 ```
 
 Any other agent:
 
 ```sh
-npx skills add paoloq/skills
+npx skills add paoloqaz/skills
 ```
 
 ## Update
@@ -66,7 +66,7 @@ npx skills update
 
 ## Help
 
-Report a problem or ask a question in [GitHub issues](https://github.com/paoloq/skills/issues).
+Report a problem or ask a question in [GitHub issues](https://github.com/paoloqaz/skills/issues).
 
 ## License
 

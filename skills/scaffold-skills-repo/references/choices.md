@@ -12,8 +12,8 @@ The choices, in the order to ask them, with the edits each answer makes to the t
 Apply these whatever the answers:
 
 1. Replace the source's identity in every copied regular file, in this order:
-   - "https://github.com/paoloq" → the author URL, only where a `"` follows it, which is in the manifests' `url` fields; matching that quote leaves alone an owner whose name starts with `paoloq`.
-   - "paoloq/skills" → `<owner>/<repo>`.
+   - "https://github.com/paoloqaz" → the author URL, only where a `"` follows it, which is in the manifests' `url` fields; matching that quote leaves alone an owner whose name starts with `paoloqaz`.
+   - "paoloqaz/skills" → `<owner>/<repo>`.
    - "Paolo Arduin's agent skills." → the description, then "Paolo Arduin" → the author.
    - Every whole word "pq" → the plugin name; it names the plugin and the marketplace. Match it as a whole word, as the regex `\bpq\b` does; macOS `sed` ignores `\b`.
    - "# ⚡ Skills" in `README.md` → `# ` and the repository name.
