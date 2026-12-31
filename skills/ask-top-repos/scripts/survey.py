@@ -104,7 +104,7 @@ TLS_CONTEXT = tls_context()
 
 def fetch(url: str) -> Optional[bytes]:
     """GET a URL; None on 404, SourceError on any other failure."""
-    request = urllib.request.Request(url, headers={"User-Agent": "pq-ask-top-repos"})
+    request = urllib.request.Request(url, headers={"User-Agent": "ask-top-repos"})
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=TLS_CONTEXT) as response:
             return response.read()
@@ -468,7 +468,7 @@ def main() -> int:
             return show_all(options.show, skip)
         if not options.repos or not options.pattern:
             parser.error("give at least one repo and one --pattern")
-        folder = Path(tempfile.mkdtemp(prefix="pq-ask-top-repos-"))
+        folder = Path(tempfile.mkdtemp(prefix="ask-top-repos-"))
         try:
             return survey(options, skip, folder)
         finally:

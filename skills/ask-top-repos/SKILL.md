@@ -1,5 +1,5 @@
 ---
-name: pq-ask-top-repos
+name: ask-top-repos
 description: Surveys top open-source repos for how they handle a convention and reports the pattern they share, with cited evidence. Applies when a convention visible in a repository is in doubt, such as its code layout, agent setup, engineering workflow, or docs; when the user asks how other repos do something; and when another skill needs reference-repo evidence. Not for choosing between technologies, general web research, or a library's own docs.
 ---
 
@@ -61,7 +61,7 @@ Done when the clone folder no longer exists.
 
 ## 8. Write the report
 
-Write the report to `pq-ask-top-repos/<YYYY-MM-DD-HHMM>-<topic>.md` in the system temp folder (`/tmp` on macOS and Linux, `%TEMP%` on Windows). Leave out any section with nothing in it.
+Write the report to `ask-top-repos/<YYYY-MM-DD-HHMM>-<topic>.md` in the system temp folder (`/tmp` on macOS and Linux, `%TEMP%` on Windows). Leave out any section with nothing in it.
 
 1. **Header:** the question, the survey's date and time, the gate, the ecosystem and why, the comparison points, and any search queries.
 2. **Evidence table**, one row per file or absence in a passing repo:

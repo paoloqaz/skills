@@ -15,7 +15,7 @@ Apply these whatever the answers:
    - "https://github.com/paoloq" → the author URL, only where a `"` follows it, which is in the manifests' `url` fields; matching that quote leaves alone an owner whose name starts with `paoloq`.
    - "paoloq/skills" → `<owner>/<repo>`.
    - "Paolo Arduin's agent skills." → the description, then "Paolo Arduin" → the author.
-   - Every whole word "pq" → the plugin name; it names the plugin, the marketplace, and the skill prefix. Match it as a whole word, as the regex `\bpq\b` does; macOS `sed` ignores `\b`.
+   - Every whole word "pq" → the plugin name; it names the plugin and the marketplace. Match it as a whole word, as the regex `\bpq\b` does; macOS `sed` ignores `\b`.
    - "# ⚡ Skills" in `README.md` → `# ` and the repository name.
    - "Copyright (c) 2026" in `LICENSE` → this year.
 2. Delete the "## Scaffold source" section of `AGENTS.md`; it describes this wizard's source, not the new repository.
@@ -34,7 +34,7 @@ Ask these together as the new repository's identity, proposing values from the t
 | Author URL | `gh api user --jq .html_url`, else `https://github.com/<owner>` |
 | Description | `<author>'s agent skills.` |
 
-The plugin name takes lowercase letters, digits, and hyphens, and cannot start with `claude-` or `anthropic-`, which Claude Code reserves. It also names the marketplace and, by default, prefixes every skill, so keep it short.
+The plugin name takes lowercase letters, digits, and hyphens, and cannot start with `claude-` or `anthropic-`, which Claude Code reserves. It also names the marketplace, so keep it short.
 
 ## Claude Code plugin
 
@@ -77,19 +77,8 @@ Apply both "No" lists above, without [One agent dropped](#one-agent-dropped), th
   - "Any other agent:" → Any agent:, in both sections.
   - "The plugin has no versions, so every merge to `main` is an update, and it reaches you when you update." → Every merge to `main` reaches you when you update.
 - In `AGENTS.md`, "shipped as the plugin `pq` to Claude Code and Codex and as plain skills to `npx skills`." → shipped as plain skills to `npx skills`.
-- In `AGENTS.md`, "keeps names unique where Codex and `npx skills` install skills without the plugin namespace." → keeps names unique next to other collections.
 - In `CONTRIBUTING.md`, "The plugin carries no version, so a merge reaches users" → A merge reaches users.
 - Delete `mise-tasks/check/manifests`; with no plugin manifest, nothing is left for it to guard.
-
-## Skill name prefix
-
-Pitch: every skill name starts with the plugin name, such as `ak-review`, so it cannot clash with a same-named skill from another collection once installed side by side. Without it, names are shorter but can collide.
-
-Default: `<plugin name>-` on every skill, so names stay unique where installers drop the plugin namespace.
-
-None:
-- In `mise.toml`, set `SKILL_PREFIX = ""`.
-- In `AGENTS.md`, change "skills/pq-<name>/SKILL.md" → skills/<name>/SKILL.md, and delete the sentence that starts "The `pq-` prefix keeps names unique".
 
 ## Frontmatter
 

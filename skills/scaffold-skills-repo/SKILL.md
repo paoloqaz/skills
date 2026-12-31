@@ -1,5 +1,5 @@
 ---
-name: pq-scaffold-skills-repo
+name: scaffold-skills-repo
 description: Scaffold an empty repository into a skills collection for Claude Code, Codex, and npx skills, tailored through an interview.
 disable-model-invocation: true
 ---
@@ -32,7 +32,7 @@ Done when the target qualifies, or you have stopped.
 
 ## 2. Fetch the source
 
-Create a new, empty folder whose name starts with `pq-scaffold.` in the system's temporary directory, using the shell you have, such as `mktemp -d` in a POSIX shell. Shell variables do not survive between commands, so write its path literally in every later command; this document calls it the source folder.
+Create a new, empty folder whose name starts with `scaffold-skills-repo.` in the system's temporary directory, using the shell you have, such as `mktemp -d` in a POSIX shell. Shell variables do not survive between commands, so write its path literally in every later command; this document calls it the source folder.
 
 Clone `main` of paoloq/skills, which takes changes only through pull requests that pass CI, into the source folder:
 
@@ -49,7 +49,7 @@ Done when every file and every quoted source text that [references/choices.md](r
 Interview the user from [references/choices.md](references/choices.md) in rounds, in plain chat. Each round is one message: the round's table written out in full, then its one-line question as the last line, ending your turn so the user reads the table and replies. A question picker would hide the table behind it, so the rounds use chat replies.
 
 1. **🎤 Identity:** a table of the identity values with your proposals; ask the user to reply `ok` or say what to change.
-2. **⚡ Express:** a table of every remaining choice in the table's order, one row each: number, choice, ⭐ answer in a few plain words, what it gives the user from its pitch in one line, and its alternatives, ending with "or another tool" for an open choice. Ask the user to reply `ok` to take them all, name the numbers to change, or say "one by one". For "one by one", ask each choice in its own short message, numbered as "🎤 3/13 · Skill name prefix", opening with its pitch and its **Show** table, when it has one, so the user can judge before answering.
+2. **⚡ Express:** a table of every remaining choice in the table's order, one row each: number, choice, ⭐ answer in a few plain words, what it gives the user from its pitch in one line, and its alternatives, ending with "or another tool" for an open choice. Ask the user to reply `ok` to take them all, name the numbers to change, or say "one by one". For "one by one", ask each choice in its own short message, numbered as "🎤 3/12 · Frontmatter", opening with its pitch and its **Show** table, when it has one, so the user can judge before answering.
 3. **🎤 Summary:** a table with one row per identity value and one row per choice, in the table's order; ask the user to reply `ok` to build it or say what to change.
 
 Ask a follow-up value, such as a licence identifier or an email address, in the round that raises it, and skip a choice an earlier answer settles.
