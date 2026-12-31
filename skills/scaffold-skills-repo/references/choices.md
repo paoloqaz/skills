@@ -104,7 +104,7 @@ Default: hk runs `mise run check` before each commit, and hosts the linters in `
 
 None:
 - Delete `hk.pkl`, and the `hk` tool in `mise.toml`.
-- In `mise.toml`, replace the `[tasks."check:lint"]` table with a `[tasks."check:workflows"]` table whose `run` is `jactionlint` and whose description is `Lint the GitHub Actions workflows`.
+- In `mise.toml`, replace the `[tasks."check:lint"]` table with a `[tasks."check:workflows"]` table whose `run` is `arbitre` and whose description is `Lint the GitHub Actions workflows`.
 - Tell the user, in the round that raises it, that the merge-conflict, final-newline, and trailing-whitespace linters go with hk; only the workflow linter moves to mise.
 - In `CONTRIBUTING.md`, delete the line "mise exec -- hk install".
 - In `CONTRIBUTING.md`, replace the step that starts "Commit with" → Commit with [Conventional Commits](https://www.conventionalcommits.org) messages.
@@ -121,9 +121,9 @@ Default: GitHub Actions, through `.github/workflows/ci.yml`, runs the gate on ev
 
 Pitch: catches mistakes in the CI workflow files, such as a wrong action input or an unsafe permission, before they run.
 
-Default: jactionlint lints the GitHub Actions workflows as the `jactionlint` step in `hk.pkl`'s `linters`, which `mise run check` runs through `hk check --all`. **Open**: the named linter replaces that step, through hk's builtin for it when one exists, else as a `check` command; when hk is gone, it runs as the `check:workflows` task.
+Default: arbitre lints the GitHub Actions workflows as the `arbitre` step in `hk.pkl`'s `linters`, which `mise run check` runs through `hk check --all`. **Open**: the named linter replaces that step, through hk's builtin for it when one exists, else as a `check` command; when hk is gone, it runs as the `check:workflows` task.
 
-None: delete the `["jactionlint"]` line from `hk.pkl`, or the `[tasks."check:workflows"]` table from `mise.toml` when hk is gone, and the `jactionlint` tool from `mise.toml`.
+None: delete the `["arbitre"]` line from `hk.pkl`, or the `[tasks."check:workflows"]` table from `mise.toml` when hk is gone, and the `arbitre` tool from `mise.toml`.
 
 ## Windows support
 

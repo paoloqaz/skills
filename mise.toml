@@ -1,4 +1,4 @@
-min_version = "2026.10.8"
+min_version = "2026.12.16"
 
 [settings]
 lockfile = true
@@ -11,8 +11,8 @@ SKILL_INVOCATION_KEY = "disable-model-invocation"
 
 [tools]
 uv = "0.13"
-hk = "2.6.0"
-jactionlint = "2.1.0"
+hk = "2.19.0"
+arbitre = "3.2.0"
 
 [tasks.check]
 description = "Run every check that CI runs"
