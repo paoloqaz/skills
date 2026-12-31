@@ -1,5 +1,5 @@
 ---
-name: pq-curate-repo-docs
+name: curate-repo-docs
 description: Decides whether a repository doc change earns a line, where it lives, and how to word it. Applies before adding, editing, or deleting a repo's AGENTS.md, CLAUDE.md, README, CONTRIBUTING, or coding standards; when asked to record a rule; and when a code change or rename makes a doc statement false. Not for skills, changelogs, docs sites, runbooks, or answering questions from the docs.
 ---
 
@@ -42,7 +42,7 @@ List the doc homes this repository has, then put the fact in the narrowest one:
 | Security reporting or code ownership | SECURITY.md or CODEOWNERS |
 | A repeatable procedure | A skill: hand it to a skill-authoring skill when one is installed; otherwise follow the repository's rules for skills |
 
-Extend an existing page or section before adding one, link to the home from elsewhere, and delete a superseded copy in the same change. When no existing home fits, propose creating one. When the repository shows no habit for a choice that is hard to reverse, such as a new file's name or place, survey it with the pq-ask-top-repos skill when it is installed, and otherwise ask the user.
+Extend an existing page or section before adding one, link to the home from elsewhere, and delete a superseded copy in the same change. When no existing home fits, propose creating one. When the repository shows no habit for a choice that is hard to reverse, such as a new file's name or place, survey it with the ask-top-repos skill when it is installed, and otherwise ask the user.
 
 Read the target's reference before writing:
 
