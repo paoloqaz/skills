@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Scaffold a skills repository
 
-Build a skills collection by copying paoloq/skills, itself a working collection, and tailoring the copy to the user's answers. [references/choices.md](references/choices.md) lists every choice with its default, its supported alternatives, and the exact edits each answer makes.
+Build a skills collection by copying paoloqaz/skills, itself a working collection, and tailoring the copy to the user's answers. [references/choices.md](references/choices.md) lists every choice with its default, its supported alternatives, and the exact edits each answer makes.
 
 ## Voice
 
@@ -34,13 +34,13 @@ Done when the target qualifies, or you have stopped.
 
 Create a new, empty folder whose name starts with `scaffold-skills-repo.` in the system's temporary directory, using the shell you have, such as `mktemp -d` in a POSIX shell. Shell variables do not survive between commands, so write its path literally in every later command; this document calls it the source folder.
 
-Clone `main` of paoloq/skills, which takes changes only through pull requests that pass CI, into the source folder:
+Clone `main` of paoloqaz/skills, which takes changes only through pull requests that pass CI, into the source folder:
 
 ```sh
-git clone --quiet --depth 1 https://github.com/paoloq/skills <source folder>
+git clone --quiet --depth 1 https://github.com/paoloqaz/skills <source folder>
 ```
 
-When the user names a local clone of paoloq/skills instead, copy the clone's working tree into the source folder without its top-level `.git`, a folder in a clone and a file in a worktree. Tell the user in one line that uncommitted work in that folder is included.
+When the user names a local clone of paoloqaz/skills instead, copy the clone's working tree into the source folder without its top-level `.git`, a folder in a clone and a file in a worktree. Tell the user in one line that uncommitted work in that folder is included.
 
 Done when every file and every quoted source text that [references/choices.md](references/choices.md) names exists in the source folder. When one is missing, the table is out of date: clean up (step 7), stop, and tell the user.
 
