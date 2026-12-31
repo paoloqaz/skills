@@ -10,7 +10,7 @@ PYTHONUTF8 = "1"
 SKILL_INVOCATION_KEY = "disable-model-invocation"
 
 [tools]
-uv = "0.13"
+uv = "0.14"
 hk = "2.19.0"
 arbitre = "3.2.0"
 

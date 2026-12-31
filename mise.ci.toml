@@ -2,4 +2,4 @@
 # contributor's own `claude` when present (and skips otherwise), avoiding a
 # second mise-installed copy that would shadow it
 [tools]
-claude-code = "2.1.322"
+claude-code = "2.1.358"
