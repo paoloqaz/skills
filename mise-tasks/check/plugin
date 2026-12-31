@@ -11,23 +11,62 @@ into a failure. Every other warning still fails. The output's plugin directory
 checks, such as a missing icon, are skipped: the validator says they do not
 change the result, and they matter only for a plugin submitted to
 Anthropic's plugin directory.
+
+Locally, the check skips when `claude` is not on PATH so contributors do not
+have to install Claude Code; in CI (`CI` or `MISE_ENV=ci`), a missing `claude`
+fails the check.
 """
 
+import os
+import shutil
 import subprocess
 import sys
 
 TARGETS = (".", ".claude-plugin/plugin.json")
 ALLOWED_WARNING = "version: No version specified"
 DIRECTORY_CHECKS_HEADING = "Plugin directory checks for"
+MISSING_SHIM_ERROR = "No version is set for shim:"
+
+
+def is_ci() -> bool:
+    ci = os.environ.get("CI", "").strip().lower()
+    mise_envs = {env.strip() for env in os.environ.get("MISE_ENV", "").split(",") if env.strip()}
+    return ci not in ("", "0", "false") or "ci" in mise_envs
+
+
+def handle_missing_claude() -> int:
+    if is_ci():
+        print("claude not found on PATH", file=sys.stderr)
+        return 1
+    print("skipped: claude not found on PATH (enforced in CI)")
+    return 0
 
 
 def main() -> int:
+    claude = shutil.which("claude")
+    if claude is None:
+        return handle_missing_claude()
+
     failed = False
     for target in TARGETS:
-        result = subprocess.run(["claude", "plugin", "validate", target], capture_output=True, encoding="utf-8")
+        try:
+            result = subprocess.run(
+                [claude, "plugin", "validate", target],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except FileNotFoundError:
+            return handle_missing_claude()
+        if not is_ci() and result.returncode != 0 and MISSING_SHIM_ERROR in result.stderr:
+            return handle_missing_claude()
         output = result.stdout + result.stderr
         result_section = result.stdout.split(DIRECTORY_CHECKS_HEADING)[0] + result.stderr
-        findings = [line.strip().lstrip("❯").strip() for line in result_section.splitlines() if line.strip().startswith("❯")]
+        findings = [
+            line.strip().lstrip("❯").strip()
+            for line in result_section.splitlines()
+            if line.strip().startswith("❯")
+        ]
         unexpected = [finding for finding in findings if ALLOWED_WARNING not in finding]
         if result.returncode != 0 or unexpected:
             print(output, file=sys.stderr)

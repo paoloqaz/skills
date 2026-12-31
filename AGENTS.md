@@ -1,6 +1,6 @@
 # pq skills
 
-A collection of agent skills, shipped as the plugin `pq` to Claude Code and Codex and as plain skills to `npx skills`. `mise run check` is the gate; the hk pre-commit hook and CI run it too. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup and the pull request flow.
+A collection of agent skills, shipped as the plugin `pq` to Claude Code and Codex and as plain skills to `npx skills`. Run `mise run check` before committing; the hk pre-commit hook and CI run it too. Read [CONTRIBUTING.md](CONTRIBUTING.md) before your first check or commit: run its setup if any required tool is missing rather than skipping local checks, and follow its pull request flow.
 
 Keep every agent instruction in this file, and add no `CLAUDE.md`: Claude Code 2.1.277 or later reads `AGENTS.md` when no `CLAUDE.md` exists, and `claude plugin validate` warns about one at the plugin root.
 

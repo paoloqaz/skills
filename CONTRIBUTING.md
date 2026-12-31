@@ -14,7 +14,7 @@ mise exec -- hk install
 mise run check
 ```
 
-The plugin check runs the `claude` on your PATH, so install [Claude Code](https://code.claude.com/docs/en/setup) first. CI pins its version in [mise.ci.toml](mise.ci.toml).
+The plugin check runs `claude` from your PATH when present and skips locally when it is not; CI installs its own pinned version from [mise.ci.toml](mise.ci.toml) and always enforces the check, so you do not need to install Claude Code locally.
 
 ## Make a change
 
