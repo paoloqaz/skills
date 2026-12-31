@@ -1,4 +1,5 @@
-# CI alone installs Claude Code, for check:plugin; locally the check runs the
-# contributor's own `claude`, which a second mise-installed copy would shadow
+# CI alone installs Claude Code, for check:plugin; locally the check uses the
+# contributor's own `claude` when present (and skips otherwise), avoiding a
+# second mise-installed copy that would shadow it
 [tools]
 claude-code = "2.1.322"
