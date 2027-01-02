@@ -15,7 +15,8 @@ returns data that fails validation.
   show:   raw.githubusercontent.com, with the last commit that touched the
           file from its commit feed
 
-Patterns must be valid PCRE/Python regexes, such as '\\bmedia_?type\\b'.
+Patterns must be valid in both PCRE2 and Python re (avoid Python-only
+(?a)/(?u) and PCRE-only \\p{...}/(?<name>...)), such as '\\bmedia_?type\\b'.
 Searching may clone into a temp folder, which the script deletes before it exits;
 read the files you need with --show.
 
@@ -28,6 +29,7 @@ read the files you need with --show.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import random
@@ -51,8 +53,10 @@ from typing import Any, NamedTuple, Optional
 GATE_SOURCES = ("ecosystems", "page")
 VALID_SKIP = frozenset(GATE_SOURCES)
 RAW_GITHUB_URL = "https://raw.githubusercontent.com/{repo}/{sha}/{path}"
+CLONE_URL = "https://github.com/{repo}.git"
 
 TIMEOUT_SECONDS = 60
+LAST_TOUCHED_TIMEOUT = 15
 CLONE_TIMEOUT_SECONDS = 180
 ECOSYSTEMS_MAX_STALENESS = timedelta(days=14)
 BLOBLESS_PATH_LIMIT = 200
@@ -64,12 +68,6 @@ MAX_WORKERS = 8
 MAX_PATTERN_WORKERS = 4
 FETCH_ATTEMPTS = 3
 RETRYABLE_HTTP_CODES = frozenset((429, 500, 502, 503, 504))
-CLONE_GIT_CONFIG = (
-    "-c", "gc.auto=0",
-    "-c", "core.fsmonitor=false",
-    "-c", "core.symlinks=false",
-    "-c", "advice.detachedHead=false",
-)
 
 GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -158,7 +156,19 @@ def valid_sha(sha: str) -> bool:
 
 def _chmod_retry(func: Any, path: str, _exc: Any) -> None:
     try:
-        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        if func in (os.unlink, os.rmdir, os.remove):
+            parent = os.path.dirname(path)
+            if parent:
+                try:
+                    os.chmod(parent, os.stat(parent).st_mode | stat.S_IRWXU)
+                except OSError:
+                    pass
+        try:
+            mode = os.stat(path).st_mode
+            add_bits = stat.S_IRWXU if stat.S_ISDIR(mode) else (stat.S_IWRITE | stat.S_IREAD)
+            os.chmod(path, mode | add_bits)
+        except OSError:
+            pass
         func(path)
     except OSError:
         pass
@@ -183,22 +193,26 @@ def _retry_delay(attempt: int, retry_after: Optional[str] = None) -> float:
     return 0.5 * (2 ** attempt) + random.uniform(0.0, 0.25)
 
 
-def fetch(url: str) -> Optional[bytes]:
+def fetch(url: str, timeout: float = TIMEOUT_SECONDS) -> Optional[bytes]:
     """GET a URL; None on 404, retrying transient failures before raising SourceError."""
     request = urllib.request.Request(url, headers={"User-Agent": "ask-top-repos"})
     for attempt in range(FETCH_ATTEMPTS):
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=get_tls_context()) as response:
+            with urllib.request.urlopen(request, timeout=timeout, context=get_tls_context()) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
-            if error.code == 404:
-                return None
-            if error.code in RETRYABLE_HTTP_CODES and attempt + 1 < FETCH_ATTEMPTS:
+            try:
+                code = error.code
                 header = error.headers.get("Retry-After") if error.headers else None
+            finally:
+                error.close()
+            if code == 404:
+                return None
+            if code in RETRYABLE_HTTP_CODES and attempt + 1 < FETCH_ATTEMPTS:
                 time.sleep(_retry_delay(attempt, header))
                 continue
-            raise SourceError(f"HTTP {error.code} from {url}") from error
-        except OSError as error:
+            raise SourceError(f"HTTP {code} from {url}") from error
+        except (OSError, http.client.HTTPException) as error:
             reason = getattr(error, "reason", None)
             if isinstance(error, ssl.SSLCertVerificationError) or isinstance(reason, ssl.SSLCertVerificationError):
                 raise SourceError(f"{error} from {url}") from error
@@ -274,7 +288,7 @@ def supports_pcre() -> bool:
             script = Path(__file__).resolve()
             try:
                 result = subprocess.run(
-                    ["git", "grep", "--no-index", "-P", "-q", "-e", "a", script.name],
+                    ["git", "grep", "--no-index", "-P", "-q", "-e", "a", "--", script.name],
                     cwd=str(script.parent),
                     env=GIT_ENV,
                     stdin=subprocess.DEVNULL,
@@ -326,36 +340,42 @@ def feed_updated(url: str) -> Optional[datetime]:
     return parse_time(entry.group(1)) if entry else None
 
 
-def gate_page(repo: str) -> Optional[Gate]:
+def gate_page(repo: str, min_stars: int = 0) -> Optional[Gate]:
     body = fetch(f"https://github.com/{repo}")
     if body is None:
         return None
     page = body.decode("utf-8", errors="replace")
     # the page embeds its repository data as JSON
-    stars = re.search(r'"stargazerCount":(\d+)', page)
-    archived = re.search(r'"isArchived":(true|false)', page)
-    if not stars or not archived:
+    stars_match = re.search(r'"stargazerCount":(\d+)', page)
+    archived_match = re.search(r'"isArchived":(true|false)', page)
+    if not stars_match or not archived_match:
         raise SourceError("page: no stargazerCount or isArchived")
+    stars = int(stars_match.group(1))
+    archived = archived_match.group(1) == "true"
+    if archived or stars < min_stars:
+        return Gate("page", stars, archived, None)
     activity = feed_updated(f"https://github.com/{repo}/commits.atom")
-    return Gate("page", int(stars.group(1)), archived.group(1) == "true", activity)
+    return Gate("page", stars, archived, activity)
 
 
 GATES = {"ecosystems": gate_ecosystems, "page": gate_page}
 
 
-def gate_repo(repo: str, sources: list[str]) -> tuple[Optional[Gate], list[str]]:
-    """Return the first Gate a working source gives, and why earlier sources gave none."""
+def gate_repo(repo: str, sources: list[str], min_stars: int = 0) -> tuple[Optional[Gate], list[str], bool]:
+    """Return (gate, misses, had_error) from the first working gate source."""
     misses = []
+    had_error = False
     for source in sources:
         try:
-            gate = GATES[source](repo)
+            gate = GATES[source](repo, min_stars) if source == "page" else GATES[source](repo)
         except SourceError as error:
+            had_error = True
             misses.append(str(error))
             continue
         if gate is not None:
-            return gate, misses
+            return gate, misses, had_error
         misses.append(f"{source}: not found")
-    return None, misses
+    return None, misses, had_error
 
 
 def verdict(repo: str, gate: Gate, min_stars: int, window: timedelta) -> tuple[bool, str]:
@@ -366,14 +386,18 @@ def verdict(repo: str, gate: Gate, min_stars: int, window: timedelta) -> tuple[b
         return False, f"under {min_stars} stars, downloads unchecked; {summary}"
     cutoff = datetime.now(timezone.utc) - window
     if gate.activity is None or gate.activity < cutoff:
+        release: Optional[datetime] = None
+        release_label = "none"
         try:
             release = feed_updated(f"https://github.com/{repo}/releases.atom")
+            if release is not None:
+                release_label = str(release.date())
         except SourceError:
-            release = None
+            release_label = "unverified"
         if release is None or release < cutoff:
             return (
                 False,
-                f"no commit or release in {window.days} days; {summary}, release={release.date() if release else 'none'}",
+                f"no commit or release in {window.days} days; {summary}, release={release_label}",
             )
         summary += f", release={release.date()}"
     return True, summary
@@ -385,11 +409,10 @@ def verdict(repo: str, gate: Gate, min_stars: int, window: timedelta) -> tuple[b
 def clone(repo: str, folder: Path, blobless: bool = False, suffix: str = "") -> Path:
     target = folder / (repo.lower().replace("/", "__") + suffix + ".git")
     if not target.exists():
-        url = f"https://github.com/{repo}.git"
-        args = [*CLONE_GIT_CONFIG, "clone", "--quiet", "--bare", "--depth", "1", "--no-tags"]
+        args = ["clone", "--quiet", "--bare", "--depth", "1", "--no-tags", "-c", "gc.auto=0"]
         if blobless:
             args.append("--filter=blob:none")
-        args.extend([url, str(target)])
+        args.extend([CLONE_URL.format(repo=repo), str(target)])
         git(args, timeout=CLONE_TIMEOUT_SECONDS)
     return target
 
@@ -412,14 +435,20 @@ def list_blobs(clone_dir: Path) -> list[tuple[str, str, str]]:
     return blobs
 
 
+def _cmdline_len(args: list[str]) -> int:
+    return len(subprocess.list2cmdline(args).encode("utf-16-le")) // 2
+
+
 def chunk_paths(paths: list[str], base_len: int = 0, max_chars: int = 24_000) -> list[list[str]]:
     """Split pathspec args into chunks safe for Windows CreateProcess command-line limits."""
-    budget = max(4_000, max_chars - base_len)
+    budget = max_chars - base_len
+    if budget < 1_000:
+        raise SourceError(f"git command line exceeds safe Windows budget ({base_len} chars before paths)")
     chunks: list[list[str]] = []
     current: list[str] = []
     length = 0
     for path in paths:
-        cost = len(path) + 8
+        cost = _cmdline_len([path]) + 1
         if current and length + cost > budget:
             chunks.append(current)
             current = []
@@ -437,6 +466,7 @@ def grep_with_git(
     if not patterns.items:
         return {}
     prefix = b"HEAD:"
+    parallel = len(patterns.items) > 1
 
     def grep_one(item: tuple[str, str]) -> tuple[str, dict[str, int]]:
         label, regex = item
@@ -444,18 +474,27 @@ def grep_with_git(
             "--literal-pathspecs",
             "-c",
             "core.quotepath=false",
+            "-c",
+            "color.ui=never",
+            "-c",
+            "color.grep=never",
+        ]
+        if parallel:
+            base.extend(["-c", "grep.threads=1"])
+        base.extend([
             "-C",
             str(clone_dir),
             "grep",
+            "--no-color",
             "-I",
             "-c",
             "-z",
             "-P",
-        ]
+        ])
         if patterns.ignore_case:
             base.append("-i")
         base.extend(["-e", regex, "HEAD"])
-        base_len = sum(len(arg) + 3 for arg in base)
+        base_len = _cmdline_len(["git", *base]) + 4
         path_chunks: list[Optional[list[str]]] = (
             chunk_paths(paths, base_len=base_len) if paths is not None else [None]
         )
@@ -502,7 +541,7 @@ def grep_with_python(
     if is_blobless and regular:
         # Prefetch target blobs in one batch per path chunk rather than one round-trip per object.
         base = ["--literal-pathspecs", "-C", str(clone_dir), "grep", "-I", "-l", "-F", "-e", "", "HEAD", "--"]
-        base_len = sum(len(arg) + 3 for arg in base)
+        base_len = _cmdline_len(["git", *base]) + 4
         for chunk in chunk_paths([path for _, path in regular], base_len=base_len):
             git([*base, *chunk], no_match_ok=True)
 
@@ -608,18 +647,20 @@ def survey_repo(
     window: timedelta,
     patterns: Patterns,
     folder: Path,
-) -> tuple[bool, str, Optional[Search], Optional[str]]:
+) -> tuple[str, str, Optional[Search], Optional[str]]:
     """Gate and, if passing, search one repository in a single worker."""
-    gate, misses = gate_repo(repo, gate_sources)
+    gate, misses, had_error = gate_repo(repo, gate_sources, min_stars)
     if gate is None:
-        return False, "no gate source knows it: " + "; ".join(misses), None, None
+        if had_error:
+            return "gate_failed", "; ".join(misses), None, None
+        return "excluded", "no gate source knows it: " + "; ".join(misses), None, None
     passed, summary = verdict(repo, gate, min_stars, window)
     if not passed:
-        return False, summary, None, None
+        return "excluded", summary, None, None
     try:
-        return True, summary, search_clone_repo(repo, patterns, folder), None
+        return "passed", summary, search_clone_repo(repo, patterns, folder), None
     except SourceError as error:
-        return True, summary, None, str(error)
+        return "search_failed", summary, None, str(error)
 
 
 def show(spec: str) -> str:
@@ -640,7 +681,10 @@ def last_touched(spec: str) -> str:
     quoted_sha = urllib.parse.quote(sha, safe="")
     quoted_path = urllib.parse.quote(path.lstrip("/"), safe="/")
     try:
-        body = fetch(f"https://github.com/{repo}/commits/{quoted_sha}/{quoted_path}.atom")
+        body = fetch(
+            f"https://github.com/{repo}/commits/{quoted_sha}/{quoted_path}.atom",
+            timeout=LAST_TOUCHED_TIMEOUT,
+        )
     except SourceError:
         return "unknown"
     feed = (body or b"").decode("utf-8", errors="replace")
@@ -663,19 +707,16 @@ def survey(options: argparse.Namespace, patterns: Patterns, skip: set[str], fold
             )
         )
 
-    passing_outcomes = [
-        (repo, err) for repo, (passed, _, _result, err) in zip(options.repos, outcomes) if passed
-    ]
-    if passing_outcomes and not any(result is not None for _, _, result, _ in outcomes):
-        details = "; ".join(f"{repo}: {err or 'unknown error'}" for repo, err in passing_outcomes)
-        raise SourceError(f"every repo failed: {details}")
-
     any_failed = False
-    for repo, (passed, summary, search, error) in zip(options.repos, outcomes):
-        if not passed:
+    for repo, (status, summary, search, error) in zip(options.repos, outcomes):
+        if status == "excluded":
             print(f"\n## {repo}: excluded ({summary})")
             continue
-        if search is None:
+        if status == "gate_failed":
+            any_failed = True
+            print(f"\n## {repo}: gate failed ({summary})")
+            continue
+        if status == "search_failed" or search is None:
             any_failed = True
             print(f"\n## {repo}: passes gate ({summary})")
             print(f"search failed: {error or 'unknown error'}")
@@ -730,10 +771,6 @@ def validate_inputs(parser: argparse.ArgumentParser, options: argparse.Namespace
         parser.error(f"unknown --skip source(s): {', '.join(unknown_skip)} (valid: {', '.join(sorted(VALID_SKIP))})")
     if options.top is not None and options.top < 0:
         parser.error("--top must be >= 0")
-    if options.min_stars < 0:
-        parser.error("--min-stars must be >= 0")
-    if options.window_days < 0:
-        parser.error("--window-days must be >= 0")
 
     if options.show:
         if (
@@ -744,6 +781,8 @@ def validate_inputs(parser: argparse.ArgumentParser, options: argparse.Namespace
             or options.exclude
             or options.ignore_case
             or options.top is not None
+            or options.min_stars is not None
+            or options.window_days is not None
             or options.skip
         ):
             parser.error("--show cannot be combined with survey flags or repo arguments")
@@ -764,6 +803,17 @@ def validate_inputs(parser: argparse.ArgumentParser, options: argparse.Namespace
             cleaned_specs.append(f"{repo}@{sha}:{clean_path}")
         options.show = cleaned_specs
         return None
+
+    if options.min_stars is None:
+        options.min_stars = 1000
+    if options.window_days is None:
+        options.window_days = 90
+    if options.min_stars < 0:
+        parser.error("--min-stars must be >= 0")
+    if options.window_days < 0:
+        parser.error("--window-days must be >= 0")
+    if set(options.skip) >= set(GATE_SOURCES):
+        parser.error("cannot skip every gate source")
 
     if not options.repos or (not options.files and not options.pattern):
         parser.error("give at least one repo and --files or one --pattern")
@@ -807,13 +857,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("repos", nargs="*", help="owner/name of each candidate")
     parser.add_argument("--files", action="store_true", help="list matching file paths without downloading file contents")
-    parser.add_argument("-p", "--pattern", action="append", default=[], help="label=regex, valid PCRE/Python regex")
+    parser.add_argument(
+        "-p",
+        "--pattern",
+        action="append",
+        default=[],
+        help="label=regex, valid in both PCRE2 and Python re",
+    )
     parser.add_argument("--path", default="", help="regex a searched path must match, such as '\\.py$'")
     parser.add_argument("--exclude", default="", help="regex a searched path must not match, such as 'test'")
     parser.add_argument("--ignore-case", action="store_true")
     parser.add_argument("--top", type=int, default=None, help="entries listed per repo (default: 20 for --files, 5 for patterns)")
-    parser.add_argument("--min-stars", type=int, default=1000)
-    parser.add_argument("--window-days", type=int, default=90)
+    parser.add_argument("--min-stars", type=int, default=None, help="minimum GitHub stars (default: 1000)")
+    parser.add_argument("--window-days", type=int, default=None, help="max days since last commit or release (default: 90)")
     parser.add_argument("--skip", action="append", default=[], help="gate source to leave out (ecosystems, page); repeatable")
     parser.add_argument("--show", action="append", default=[], help="owner/repo@sha:path to print; repeatable")
     options = parser.parse_args()
