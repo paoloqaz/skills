@@ -5,17 +5,17 @@
 """Gate, search, and read a batch of GitHub repos in one call.
 
 Needs only Python's standard library and git, and calls no rate-limited API.
-Each stage tries its sources in order and moves to the next when one fails
-or returns data that fails validation.
+Gate tries its sources in order and moves to the next when one fails or
+returns data that fails validation.
 
   gate:   ecosystems (repos.ecosyste.ms), page (the github.com repo page and
           commit feed)
-  search: clone (shallow/blobless clone with git ls-tree and git grep, or
-          Python re when git lacks PCRE), sourcegraph (sourcegraph.com search)
-  show:   githubusercontent (raw.githubusercontent.com), sourcegraph (raw
-          files), with the last commit that touched the file, from its commit feed
+  search: bare shallow/blobless git clone with git ls-tree and git grep (or
+          Python re when git lacks PCRE)
+  show:   raw.githubusercontent.com, with the last commit that touched the
+          file from its commit feed
 
-Patterns must be valid in both RE2 and PCRE, such as '\\bmedia_?type\\b'.
+Patterns must be valid PCRE/Python regexes, such as '\\bmedia_?type\\b'.
 Searching may clone into a temp folder, which the script deletes before it exits;
 read the files you need with --show.
 
@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import shutil
 import ssl
@@ -38,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -47,12 +49,8 @@ from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
 GATE_SOURCES = ("ecosystems", "page")
-SEARCH_SOURCES = ("clone", "sourcegraph")
-SHOW_URLS = {
-    "githubusercontent": "https://raw.githubusercontent.com/{repo}/{sha}/{path}",
-    "sourcegraph": "https://sourcegraph.com/github.com/{repo}@{sha}/-/raw/{path}",
-}
-VALID_SKIP = frozenset((*GATE_SOURCES, *SEARCH_SOURCES, *SHOW_URLS))
+VALID_SKIP = frozenset(GATE_SOURCES)
+RAW_GITHUB_URL = "https://raw.githubusercontent.com/{repo}/{sha}/{path}"
 
 TIMEOUT_SECONDS = 60
 CLONE_TIMEOUT_SECONDS = 180
@@ -62,6 +60,16 @@ CAT_FILE_BATCH_SIZE = 200
 MAX_PYTHON_BLOB_BYTES = 10 * 1024 * 1024
 DEFAULT_FILES_TOP = 20
 DEFAULT_MATCH_TOP = 5
+MAX_WORKERS = 8
+MAX_PATTERN_WORKERS = 4
+FETCH_ATTEMPTS = 3
+RETRYABLE_HTTP_CODES = frozenset((429, 500, 502, 503, 504))
+CLONE_GIT_CONFIG = (
+    "-c", "gc.auto=0",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.symlinks=false",
+    "-c", "advice.detachedHead=false",
+)
 
 GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -88,8 +96,6 @@ class Search(NamedTuple):
 class Patterns(NamedTuple):
     items: list[tuple[str, str]]  # [(label, regex)]
     files: bool
-    path: str
-    exclude: str
     ignore_case: bool
     path_re: Optional[re.Pattern[str]]
     exclude_re: Optional[re.Pattern[str]]
@@ -119,9 +125,19 @@ def tls_context() -> ssl.SSLContext:
     return context
 
 
-TLS_CONTEXT = tls_context()
+_TLS_LOCK = threading.Lock()
+_TLS_CONTEXT: Optional[ssl.SSLContext] = None
 _PCRE_LOCK = threading.Lock()
 _PCRE_SUPPORTED: Optional[bool] = None
+
+
+def get_tls_context() -> ssl.SSLContext:
+    """Create the SSL context on first network call so --help and validation stay fast."""
+    global _TLS_CONTEXT
+    with _TLS_LOCK:
+        if _TLS_CONTEXT is None:
+            _TLS_CONTEXT = tls_context()
+        return _TLS_CONTEXT
 
 
 def valid_repo(repo: str) -> bool:
@@ -158,18 +174,39 @@ def rmtree_force(path: Path) -> None:
         shutil.rmtree(path, onerror=_chmod_retry)
 
 
+def _retry_delay(attempt: int, retry_after: Optional[str] = None) -> float:
+    if retry_after is not None:
+        try:
+            return min(5.0, max(0.0, float(retry_after.strip())))
+        except ValueError:
+            pass
+    return 0.5 * (2 ** attempt) + random.uniform(0.0, 0.25)
+
+
 def fetch(url: str) -> Optional[bytes]:
-    """GET a URL; None on 404, SourceError on any other failure."""
+    """GET a URL; None on 404, retrying transient failures before raising SourceError."""
     request = urllib.request.Request(url, headers={"User-Agent": "ask-top-repos"})
-    try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=TLS_CONTEXT) as response:
-            return response.read()
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return None
-        raise SourceError(f"HTTP {error.code} from {url}") from error
-    except OSError as error:
-        raise SourceError(f"{error} from {url}") from error
+    for attempt in range(FETCH_ATTEMPTS):
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=get_tls_context()) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return None
+            if error.code in RETRYABLE_HTTP_CODES and attempt + 1 < FETCH_ATTEMPTS:
+                header = error.headers.get("Retry-After") if error.headers else None
+                time.sleep(_retry_delay(attempt, header))
+                continue
+            raise SourceError(f"HTTP {error.code} from {url}") from error
+        except OSError as error:
+            reason = getattr(error, "reason", None)
+            if isinstance(error, ssl.SSLCertVerificationError) or isinstance(reason, ssl.SSLCertVerificationError):
+                raise SourceError(f"{error} from {url}") from error
+            if attempt + 1 < FETCH_ATTEMPTS:
+                time.sleep(_retry_delay(attempt))
+                continue
+            raise SourceError(f"{error} from {url}") from error
+    raise AssertionError("unreachable")
 
 
 def parse_time(text: Any) -> datetime:
@@ -202,26 +239,7 @@ def _git_subcmd(args: list[str]) -> str:
 
 
 def git(args: list[str], timeout: float = TIMEOUT_SECONDS, no_match_ok: bool = False) -> str:
-    subcmd = _git_subcmd(args)
-    try:
-        result = subprocess.run(
-            ["git", *args],
-            env=GIT_ENV,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as error:
-        raise SourceError(f"git {subcmd} timed out after {timeout}s") from error
-    except OSError as error:
-        raise SourceError(f"git: {error}") from error
-    # git grep exits 1 when nothing matches, which is an answer, not a failure
-    if result.returncode and not (no_match_ok and result.returncode == 1):
-        raise SourceError(f"git {subcmd}: {result.stderr.strip()[:200]}")
-    return result.stdout
+    return git_bytes(args, timeout=timeout, no_match_ok=no_match_ok).decode("utf-8", errors="replace")
 
 
 def git_bytes(
@@ -361,126 +379,17 @@ def verdict(repo: str, gate: Gate, min_stars: int, window: timedelta) -> tuple[b
     return True, summary
 
 
-# Search sources: each takes every repo and pattern at once and returns (ok, failed).
-
-
-def _escape_sg_regex(regex: str) -> str:
-    return re.sub(r"(?<!\\)(\\\\)*\/", lambda match: (match.group(1) or "") + r"\/", regex)
-
-
-def _escape_sg_file(value: str) -> str:
-    return re.sub(r"\s", lambda match: "\\" + match.group(0), value)
-
-
-def sourcegraph_query(repos: list[str], regex: Optional[str], patterns: Patterns) -> dict[str, tuple[str, dict[str, int]]]:
-    """Return {repo: (sha, {path: lines})} for the repos with a match.
-
-    When regex is None, runs a type:path query and records 1 per matching path.
-    """
-    names = {f"github.com/{repo}".lower(): repo for repo in repos}
-    mode = "type:path" if regex is None else f"/{_escape_sg_regex(regex)}/"
-    query = "repo:^({})$ archived:yes fork:yes case:{} count:all {}".format(
-        "|".join(re.escape(name) for name in names), "no" if patterns.ignore_case else "yes", mode
-    )
-    if patterns.path:
-        query += f" file:{_escape_sg_file(patterns.path)}"
-    if patterns.exclude:
-        query += f" -file:{_escape_sg_file(patterns.exclude)}"
-    body = fetch("https://sourcegraph.com/.api/search/stream?" + urllib.parse.urlencode({"q": query, "display": "100000"}))
-    if body is None:
-        raise SourceError("sourcegraph: search endpoint not found")
-    found: dict[str, tuple[str, dict[str, int]]] = {}
-    want_type = "path" if regex is None else "content"
-    done = False
-    text = body.decode("utf-8", errors="replace").replace("\r\n", "\n")
-    for block in text.split("\n\n"):
-        if not block.strip():
-            continue
-        event = ""
-        data_lines: list[str] = []
-        for line in block.split("\n"):
-            if line.startswith(":"):
-                continue
-            if line.startswith("event:"):
-                event = line[len("event:"):].lstrip(" ")
-            elif line.startswith("data:"):
-                data_lines.append(line[len("data:"):].lstrip(" "))
-        data = "\n".join(data_lines)
-        if event in ("alert", "error"):
-            raise SourceError(f"sourcegraph {event}: {data[:200]}")
-        if event == "progress":
-            try:
-                progress = json.loads(data)
-                skipped_items = progress.get("skipped", []) if isinstance(progress, dict) else []
-            except (ValueError, TypeError, AttributeError) as error:
-                raise SourceError(f"sourcegraph: invalid progress payload: {error}") from error
-            for skipped in skipped_items:
-                reason = skipped.get("reason") if isinstance(skipped, dict) else str(skipped)
-                raise SourceError(f"sourcegraph skipped results: {reason}")
-        elif event == "done":
-            done = True
-        elif event == "matches":
-            try:
-                matches = json.loads(data)
-                for match in matches:
-                    repo = names.get(match.get("repository", "").lower())
-                    if match.get("type") != want_type or repo is None or not patterns.keeps(match["path"]):
-                        continue
-                    sha, files = found.setdefault(repo, (match["commit"], {}))
-                    if match["commit"] != sha:
-                        raise SourceError(f"sourcegraph: {repo} answered from two commits")
-                    if regex is None:
-                        files[match["path"]] = 1
-                    else:
-                        files[match["path"]] = len({line["lineNumber"] for line in match["lineMatches"]})
-            except SourceError:
-                raise
-            except (ValueError, KeyError, TypeError, AttributeError) as error:
-                raise SourceError(f"sourcegraph: invalid matches payload: {error}") from error
-    if not done:
-        raise SourceError("sourcegraph: stream ended before done")
-    return found
-
-
-def search_sourcegraph(repos: list[str], patterns: Patterns, folder: Path) -> tuple[dict[str, Search], dict[str, str]]:
-    tasks: list[tuple[Optional[str], Optional[str]]] = []
-    if patterns.files:
-        tasks.append((None, None))
-    tasks.extend(patterns.items)
-    with ThreadPoolExecutor(max_workers=max(1, len(tasks))) as pool:
-        answers = list(pool.map(lambda item: sourcegraph_query(repos, item[1], patterns), tasks))
-    shas: dict[str, str] = {}
-    file_lists: dict[str, list[str]] = {repo: [] for repo in repos}
-    counts: dict[str, dict[str, int]] = {repo: {} for repo in repos}
-    for (label, _), found in zip(tasks, answers):
-        for repo in repos:
-            sha, files = found.get(repo, ("", {}))
-            if label is None:
-                file_lists[repo] = sorted(files)
-            else:
-                counts[repo][label] = files
-            if sha and shas.setdefault(repo, sha) != sha:
-                raise SourceError(f"sourcegraph: {repo} answered from two commits")
-    results = {
-        repo: Search(sha, file_lists[repo] if patterns.files else None, counts[repo])
-        for repo, sha in shas.items()
-    }
-    failed = {
-        repo: "no matches returned by sourcegraph (unverified; repo may be unindexed or absent)"
-        for repo in repos
-        if repo not in shas
-    }
-    return results, failed
+# Search: shallow or blobless git clone, returning (ok, failed).
 
 
 def clone(repo: str, folder: Path, blobless: bool = False, suffix: str = "") -> Path:
-    target = folder / (repo.lower().replace("/", "__") + suffix)
+    target = folder / (repo.lower().replace("/", "__") + suffix + ".git")
     if not target.exists():
         url = f"https://github.com/{repo}.git"
-        args = ["clone", "--quiet", "--depth", "1"]
+        args = [*CLONE_GIT_CONFIG, "clone", "--quiet", "--bare", "--depth", "1", "--no-tags"]
         if blobless:
             args.append("--filter=blob:none")
-        args.extend(["--no-checkout", url, str(target)])
+        args.extend([url, str(target)])
         git(args, timeout=CLONE_TIMEOUT_SECONDS)
     return target
 
@@ -525,9 +434,12 @@ def chunk_paths(paths: list[str], base_len: int = 0, max_chars: int = 24_000) ->
 def grep_with_git(
     clone_dir: Path, patterns: Patterns, paths: Optional[list[str]] = None
 ) -> dict[str, dict[str, int]]:
-    counts: dict[str, dict[str, int]] = {}
+    if not patterns.items:
+        return {}
     prefix = b"HEAD:"
-    for label, regex in patterns.items:
+
+    def grep_one(item: tuple[str, str]) -> tuple[str, dict[str, int]]:
+        label, regex = item
         base = [
             "--literal-pathspecs",
             "-c",
@@ -569,8 +481,17 @@ def grep_with_git(
                 pos = len(raw) if nl == -1 else nl + 1
                 if patterns.keeps(path):
                     files[path] = int(hits_bytes)
-        counts[label] = files
-    return counts
+        return label, files
+
+    # Run pattern #0 first so blobless promisor fetches complete before concurrent greps start.
+    first = grep_one(patterns.items[0])
+    rest = patterns.items[1:]
+    if rest:
+        with ThreadPoolExecutor(max_workers=min(len(rest), MAX_PATTERN_WORKERS)) as pool:
+            rest_results = list(pool.map(grep_one, rest))
+    else:
+        rest_results = []
+    return dict([first, *rest_results])
 
 
 def grep_with_python(
@@ -666,7 +587,7 @@ def search_clone_repo(repo: str, patterns: Patterns, folder: Path) -> Search:
     if patterns.files and not patterns.items:
         clone_dir = clone(repo, folder, blobless=True)
         return grep_clone(clone_dir, patterns, is_blobless=True)
-    if patterns.path:
+    if patterns.path_re:
         clone_dir = clone(repo, folder, blobless=True)
         kept = [entry for entry in list_blobs(clone_dir) if patterns.keeps(entry[2])]
         if len(kept) <= BLOBLESS_PATH_LIMIT:
@@ -680,78 +601,36 @@ def search_clone_repo(repo: str, patterns: Patterns, folder: Path) -> Search:
     return grep_clone(clone_dir, patterns, is_blobless=False)
 
 
-def search_clone(repos: list[str], patterns: Patterns, folder: Path) -> tuple[dict[str, Search], dict[str, str]]:
-    def one(repo: str) -> tuple[str, Optional[Search], Optional[str]]:
-        try:
-            return repo, search_clone_repo(repo, patterns, folder), None
-        except SourceError as error:
-            return repo, None, str(error)
-
-    ok: dict[str, Search] = {}
-    failed: dict[str, str] = {}
-    with ThreadPoolExecutor(max_workers=max(1, len(repos))) as pool:
-        for repo, result, error in pool.map(one, repos):
-            if result is not None:
-                ok[repo] = result
-            else:
-                failed[repo] = error or "unknown error"
-    return ok, failed
-
-
-SEARCHES = {"sourcegraph": search_sourcegraph, "clone": search_clone}
-
-
-def search_all(
-    repos: list[str], patterns: Patterns, folder: Path, skip: set[str]
-) -> tuple[list[str], dict[str, Search], dict[str, str], list[str]]:
-    """Search with each source in order, retrying only repos that failed."""
-    results: dict[str, Search] = {}
-    remaining = list(repos)
-    used_sources: list[str] = []
-    misses: list[str] = []
-    repo_errors: dict[str, list[str]] = {}
-    for source in SEARCH_SOURCES:
-        if source in skip or not remaining:
-            continue
-        try:
-            ok, failed = SEARCHES[source](remaining, patterns, folder)
-        except SourceError as error:
-            misses.append(f"{source}: {error}")
-            for repo in remaining:
-                repo_errors.setdefault(repo, []).append(f"{source}: {error}")
-            continue
-        if ok:
-            used_sources.append(source)
-            results.update(ok)
-        if failed:
-            for repo, msg in failed.items():
-                misses.append(f"{source} ({repo}): {msg}")
-                repo_errors.setdefault(repo, []).append(f"{source}: {msg}")
-        remaining = [repo for repo in remaining if repo not in results]
-    if not results:
-        raise SourceError("every search source failed: " + "; ".join(misses or ["no search source enabled"]))
-    remaining_errors = {repo: "; ".join(repo_errors.get(repo, ["not searched"])) for repo in remaining}
-    return used_sources, results, remaining_errors, misses
+def survey_repo(
+    repo: str,
+    gate_sources: list[str],
+    min_stars: int,
+    window: timedelta,
+    patterns: Patterns,
+    folder: Path,
+) -> tuple[bool, str, Optional[Search], Optional[str]]:
+    """Gate and, if passing, search one repository in a single worker."""
+    gate, misses = gate_repo(repo, gate_sources)
+    if gate is None:
+        return False, "no gate source knows it: " + "; ".join(misses), None, None
+    passed, summary = verdict(repo, gate, min_stars, window)
+    if not passed:
+        return False, summary, None, None
+    try:
+        return True, summary, search_clone_repo(repo, patterns, folder), None
+    except SourceError as error:
+        return True, summary, None, str(error)
 
 
-def show(spec: str, skip: set[str]) -> str:
+def show(spec: str) -> str:
     repo, _, rest = spec.partition("@")
     sha, _, path = rest.partition(":")
     quoted_sha = urllib.parse.quote(sha, safe="")
     quoted_path = urllib.parse.quote(path.lstrip("/"), safe="/")
-    misses = []
-    for source, url in SHOW_URLS.items():
-        if source in skip:
-            continue
-        try:
-            body = fetch(url.format(repo=repo, sha=quoted_sha, path=quoted_path))
-        except SourceError as error:
-            misses.append(str(error))
-            continue
-        if body is not None:
-            return body.decode("utf-8", errors="replace")
-        misses.append(f"{source}: not found")
-    raise SourceError(f"{spec}: " + "; ".join(misses))
+    body = fetch(RAW_GITHUB_URL.format(repo=repo, sha=quoted_sha, path=quoted_path))
+    if body is None:
+        raise SourceError(f"{spec}: not found")
+    return body.decode("utf-8", errors="replace")
 
 
 def last_touched(spec: str) -> str:
@@ -775,37 +654,32 @@ def survey(options: argparse.Namespace, patterns: Patterns, skip: set[str], fold
     top_counts = options.top if options.top is not None else DEFAULT_MATCH_TOP
 
     gate_sources = [source for source in GATE_SOURCES if source not in skip]
-    with ThreadPoolExecutor(max_workers=len(options.repos)) as pool:
-        gated = dict(zip(options.repos, pool.map(lambda repo: gate_repo(repo, gate_sources), options.repos)))
-
     window = timedelta(days=options.window_days)
-    verdicts: dict[str, tuple[bool, str]] = {}
-    for repo, (gate, misses) in gated.items():
-        if gate is None:
-            verdicts[repo] = (False, "no gate source knows it: " + "; ".join(misses))
-        else:
-            verdicts[repo] = verdict(repo, gate, options.min_stars, window)
-    passing = [repo for repo, (passed, _) in verdicts.items() if passed]
+    with ThreadPoolExecutor(max_workers=min(len(options.repos), MAX_WORKERS)) as pool:
+        outcomes = list(
+            pool.map(
+                lambda repo: survey_repo(repo, gate_sources, options.min_stars, window, patterns, folder),
+                options.repos,
+            )
+        )
 
-    used_sources: list[str] = []
-    searches: dict[str, Search] = {}
-    search_errors: dict[str, str] = {}
-    if passing:
-        used_sources, searches, search_errors, misses = search_all(passing, patterns, folder, skip)
-        print(f"search via {', '.join(used_sources)}" + (f" (after: {'; '.join(misses)})" if misses else ""))
+    passing_outcomes = [
+        (repo, err) for repo, (passed, _, _result, err) in zip(options.repos, outcomes) if passed
+    ]
+    if passing_outcomes and not any(result is not None for _, _, result, _ in outcomes):
+        details = "; ".join(f"{repo}: {err or 'unknown error'}" for repo, err in passing_outcomes)
+        raise SourceError(f"every repo failed: {details}")
 
     any_failed = False
-    for repo in options.repos:
-        passed, summary = verdicts[repo]
+    for repo, (passed, summary, search, error) in zip(options.repos, outcomes):
         if not passed:
             print(f"\n## {repo}: excluded ({summary})")
             continue
-        if repo not in searches:
+        if search is None:
             any_failed = True
             print(f"\n## {repo}: passes gate ({summary})")
-            print(f"search failed: {search_errors.get(repo, 'unknown error')}")
+            print(f"search failed: {error or 'unknown error'}")
             continue
-        search = searches[repo]
         print(f"\n## {repo}: passes gate ({summary})")
         print(f"head: {search.sha[:12]}  link: https://github.com/{repo}/tree/{search.sha}/")
         if search.files is not None:
@@ -821,17 +695,20 @@ def survey(options: argparse.Namespace, patterns: Patterns, skip: set[str], fold
     return 1 if any_failed else 0
 
 
-def show_all(specs: list[str], skip: set[str]) -> int:
-    """Print every requested file, fetching all files and their last commits at once."""
-
-    def one(spec: str) -> tuple[str, bool]:
-        try:
-            return f"===== {spec} (last touched: {last_touched(spec)})\n{show(spec, skip)}", False
-        except SourceError as error:
-            return f"===== {spec}\nerror: {error}", True
-
-    with ThreadPoolExecutor(max_workers=len(specs)) as pool:
-        outputs = list(pool.map(one, specs))
+def show_all(specs: list[str]) -> int:
+    """Print every requested file, fetching contents and last commits concurrently."""
+    with ThreadPoolExecutor(max_workers=min(len(specs) * 2, MAX_WORKERS * 2)) as pool:
+        pending = [(spec, pool.submit(show, spec), pool.submit(last_touched, spec)) for spec in specs]
+        outputs: list[tuple[str, bool]] = []
+        for spec, content_fut, touched_fut in pending:
+            try:
+                content = content_fut.result()
+            except SourceError as error:
+                touched_fut.cancel()
+                outputs.append((f"===== {spec}\nerror: {error}", True))
+                continue
+            touched = touched_fut.result()
+            outputs.append((f"===== {spec} (last touched: {touched})\n{content}", False))
     print("\n".join(text for text, _ in outputs))
     return 1 if any(failed for _, failed in outputs) else 0
 
@@ -867,6 +744,7 @@ def validate_inputs(parser: argparse.ArgumentParser, options: argparse.Namespace
             or options.exclude
             or options.ignore_case
             or options.top is not None
+            or options.skip
         ):
             parser.error("--show cannot be combined with survey flags or repo arguments")
         cleaned_specs: list[str] = []
@@ -919,7 +797,7 @@ def validate_inputs(parser: argparse.ArgumentParser, options: argparse.Namespace
         seen_labels.add(label)
         items.append((label, regex))
 
-    return Patterns(items, options.files, options.path, options.exclude, options.ignore_case, path_re, exclude_re)
+    return Patterns(items, options.files, options.ignore_case, path_re, exclude_re)
 
 
 def main() -> int:
@@ -929,21 +807,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("repos", nargs="*", help="owner/name of each candidate")
     parser.add_argument("--files", action="store_true", help="list matching file paths without downloading file contents")
-    parser.add_argument("-p", "--pattern", action="append", default=[], help="label=regex, valid in RE2 and PCRE")
+    parser.add_argument("-p", "--pattern", action="append", default=[], help="label=regex, valid PCRE/Python regex")
     parser.add_argument("--path", default="", help="regex a searched path must match, such as '\\.py$'")
     parser.add_argument("--exclude", default="", help="regex a searched path must not match, such as 'test'")
     parser.add_argument("--ignore-case", action="store_true")
     parser.add_argument("--top", type=int, default=None, help="entries listed per repo (default: 20 for --files, 5 for patterns)")
     parser.add_argument("--min-stars", type=int, default=1000)
     parser.add_argument("--window-days", type=int, default=90)
-    parser.add_argument("--skip", action="append", default=[], help="source to leave out; repeatable")
+    parser.add_argument("--skip", action="append", default=[], help="gate source to leave out (ecosystems, page); repeatable")
     parser.add_argument("--show", action="append", default=[], help="owner/repo@sha:path to print; repeatable")
     options = parser.parse_args()
     patterns = validate_inputs(parser, options)
     skip = set(options.skip)
     try:
         if options.show:
-            return show_all(options.show, skip)
+            return show_all(options.show)
         assert patterns is not None
         folder = Path(tempfile.mkdtemp(prefix="ask-top-repos-"))
         try:
