@@ -69,7 +69,24 @@ MAX_PATTERN_WORKERS = 4
 FETCH_ATTEMPTS = 3
 RETRYABLE_HTTP_CODES = frozenset((429, 500, 502, 503, 504))
 
-GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+GIT_STRIP_ENV = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+def _build_git_env(base: dict[str, str]) -> dict[str, str]:
+    env = {k: v for k, v in base.items() if k not in GIT_STRIP_ENV}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
+    return env
+
+
+GIT_ENV = _build_git_env(dict(os.environ))
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 SHA_RE = re.compile(r"^[A-Za-z0-9._-]+\Z")
 
@@ -164,9 +181,10 @@ def _chmod_retry(func: Any, path: str, _exc: Any) -> None:
                 except OSError:
                     pass
         try:
-            mode = os.stat(path).st_mode
-            add_bits = stat.S_IRWXU if stat.S_ISDIR(mode) else (stat.S_IWRITE | stat.S_IREAD)
-            os.chmod(path, mode | add_bits)
+            mode = os.lstat(path).st_mode
+            if not stat.S_ISLNK(mode):
+                add_bits = stat.S_IRWXU if stat.S_ISDIR(mode) else (stat.S_IWRITE | stat.S_IREAD)
+                os.chmod(path, mode | add_bits)
         except OSError:
             pass
         func(path)
@@ -407,7 +425,7 @@ def verdict(repo: str, gate: Gate, min_stars: int, window: timedelta) -> tuple[b
 
 
 def clone(repo: str, folder: Path, blobless: bool = False, suffix: str = "") -> Path:
-    target = folder / (repo.lower().replace("/", "__") + suffix + ".git")
+    target = folder / (repo.lower().replace("/", "@") + suffix + ".git")
     if not target.exists():
         args = ["clone", "--quiet", "--bare", "--depth", "1", "--no-tags", "-c", "gc.auto=0"]
         if blobless:
@@ -519,7 +537,10 @@ def grep_with_git(
                 hits_bytes = raw[nul + 1 : end].strip()
                 pos = len(raw) if nl == -1 else nl + 1
                 if patterns.keeps(path):
-                    files[path] = int(hits_bytes)
+                    try:
+                        files[path] = int(hits_bytes)
+                    except ValueError as error:
+                        raise SourceError(f"git grep: unexpected count {hits_bytes!r}") from error
         return label, files
 
     # Run pattern #0 first so blobless promisor fetches complete before concurrent greps start.
@@ -633,7 +654,7 @@ def search_clone_repo(repo: str, patterns: Patterns, folder: Path) -> Search:
             return grep_clone(clone_dir, patterns, is_blobless=True, kept=kept)
         # Too many matching files for lazy per-blob fetching; re-clone shallow so sha, files, and counts agree.
         rmtree_force(clone_dir)
-        suffix = "__full" if clone_dir.exists() else ""
+        suffix = "@full" if clone_dir.exists() else ""
         clone_dir = clone(repo, folder, blobless=False, suffix=suffix)
         return grep_clone(clone_dir, patterns, is_blobless=False)
     clone_dir = clone(repo, folder, blobless=False)
